@@ -1,5 +1,4 @@
 import { getBusinessAccounts } from "./meta";
-import { listReportingConfigs } from "./reporting-store";
 
 type Statement={bind(...args:(string|number)[]):Statement;first<T>():Promise<T|null>;run():Promise<{meta:{changes?:number}}>};
 type Env={PUBLIC_METRICS_DB?:{prepare(sql:string):Statement};META_ACCESS_TOKEN?:string;META_GRAPH_VERSION?:string};
@@ -15,7 +14,7 @@ const periodNow=()=>dateIn("Europe/Kyiv").slice(0,7);
 const validNumber=(v:unknown)=>{if(typeof v!=="number"&&typeof v!=="string")throw Error("Invalid numeric value");if(typeof v==="string"&&!v.trim())throw Error("Invalid numeric value");const n=Number(v);if(!Number.isFinite(n)||n<0)throw Error("Invalid numeric value");return n};
 async function json(url:URL,headers:Record<string,string>={}){
  const r=await fetch(url,{headers,cache:"no-store",signal:AbortSignal.timeout(20000)});
- if(!r.ok)throw Error("Upstream request failed");
+ if(!r.ok)throw Error("Upstream HTTP "+r.status);
  return await r.json();
 }
 async function insights(env:Env,id:string,since:string,until:string):Promise<Row[]>{
@@ -58,7 +57,7 @@ function convert(amount:number,currency:string,day:string,fx:Map<string,number>)
 }
 export async function readPublicMetrics(env:Env):Promise<Snapshot|null>{
  const db=env.PUBLIC_METRICS_DB;if(!db)return null;
- const row=await db.prepare("SELECT period,leads,spend_usd_cents AS spendCents,updated_at AS updatedAt FROM monthly_public_metrics WHERE period=?").bind(periodNow()).first<Snapshot>();
+ const row=await db.prepare("SELECT m.period,m.leads,m.spend_usd_cents AS spendCents,m.updated_at AS updatedAt FROM monthly_public_metrics m JOIN public_metrics_coverage c ON c.period=m.period AND c.snapshot_at=m.updated_at WHERE m.period=?").bind(periodNow()).first<Snapshot>();
  return row&&Date.now()-row.updatedAt<=86400000?row:null;
 }
 export async function refreshPublicMetrics(env:Env){
@@ -67,17 +66,23 @@ export async function refreshPublicMetrics(env:Env){
  // Atomic lease prevents public traffic or concurrent cron invocations from amplifying API calls.
  const lock=await db.prepare("INSERT INTO refresh_guard(id,attempted_at) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET attempted_at=excluded.attempted_at WHERE refresh_guard.attempted_at<?").bind(started,started-1800000).run();
  if(!lock.meta.changes)return;
- const [accounts,configs]=await Promise.all([getBusinessAccounts(),listReportingConfigs()]);
+ // Same live account discovery as Ads Monitor; reporting configs are irrelevant.
+ const accounts=await getBusinessAccounts();
  const normalize=(id:string)=>id.startsWith("act_")?id:"act_"+id;
- const byId=new Map(accounts.map(a=>[normalize(a.id),a]));
- const ids=[...new Set(configs.filter(c=>c.status==="configured").map(c=>normalize(c.meta_account_id)))];
- if(!ids.length)throw Error("No configured reporting accounts");
- const selected=ids.map(id=>{const a=byId.get(id);if(!a||!a.currency||!a.timezone_name)throw Error("Reporting account metadata unavailable");return {...a,id}});
- const fx=selected.some(a=>a.currency!=="USD")?await rates(since,today):new Map<string,number>();
+ const selected=[...new Map(accounts.map(a=>[normalize(a.id),{...a,id:normalize(a.id)}])).values()];
+ if(!selected.length)throw Error("No discovered accounts");
+ let successful=0,failed=0;
+ const errors=new Map<string,number>();
+ const record=(key:string)=>errors.set(key,(errors.get(key)||0)+1);
+ const coverage=async(snapshotAt:number|null)=>{
+  await db.prepare("INSERT INTO public_metrics_coverage(period,attempted_at,discovered,successful,failed,snapshot_at,error_summary) VALUES(?,?,?,?,?,?,?) ON CONFLICT(period) DO UPDATE SET attempted_at=excluded.attempted_at,discovered=excluded.discovered,successful=excluded.successful,failed=excluded.failed,snapshot_at=CASE WHEN excluded.snapshot_at>0 THEN excluded.snapshot_at ELSE public_metrics_coverage.snapshot_at END,error_summary=excluded.error_summary WHERE public_metrics_coverage.attempted_at<=excluded.attempted_at").bind(period,started,selected.length,successful,failed,snapshotAt??0,JSON.stringify(Object.fromEntries(errors))).run();
+ };
+ let fx:Map<string,number>;try{fx=selected.some(a=>a.currency!=="USD")?await rates(since,today):new Map<string,number>()}catch{failed=selected.length;record("FX unavailable");await coverage(null);throw Error("FX unavailable")}
  let leads=0,spend=0;
  // Limit concurrency, use account-level rows to avoid campaign or overlapping action sums.
- for(let i=0;i<selected.length;i+=4){
-  const batch=await Promise.all(selected.slice(i,i+4).map(async a=>{
+ for(let i=0;i<selected.length;i+=6){
+  const batch=await Promise.allSettled(selected.slice(i,i+6).map(async a=>{
+   if(!a.currency||!a.timezone_name)throw Error("Account metadata unavailable");
    const localDate=dateIn(a.timezone_name!,date),until=localDate<today?localDate:today;
    if(until<since)return {leads:0,spend:0};
    const rows=await insights(env,a.id,since,until),seen=new Set<string>();
@@ -93,10 +98,12 @@ export async function refreshPublicMetrics(env:Env){
    }
    return {leads:l,spend:s};
   }));
-  for(const x of batch){leads+=x.leads;spend+=x.spend}
+  for(const x of batch){if(x.status==="fulfilled"){successful++;leads+=x.value.leads;spend+=x.value.spend}else{failed++;const message=x.reason instanceof Error?x.reason.message:"Unknown error";record(/^(Upstream HTTP \d+|Account metadata unavailable|Missing daily FX rate|Meta pagination limit|Invalid Meta response|Invalid or duplicate daily row|Unexpected account currency|Duplicate lead action|Invalid numeric value)$/.test(message)?message:"Other account error")}}
  }
+ if(failed){await coverage(null);throw Error("Incomplete account coverage: "+successful+"/"+selected.length)}
  const leadCount=Math.round(leads),cents=Math.round(spend*100);
  if(!Number.isSafeInteger(leadCount)||!Number.isSafeInteger(cents))throw Error("Invalid aggregate");
  if(period!==periodNow())return; // Never publish a previous-month snapshot as current.
  await db.prepare("INSERT INTO monthly_public_metrics(period,leads,spend_usd_cents,updated_at) VALUES(?,?,?,?) ON CONFLICT(period) DO UPDATE SET leads=excluded.leads,spend_usd_cents=excluded.spend_usd_cents,updated_at=excluded.updated_at WHERE monthly_public_metrics.updated_at<=excluded.updated_at").bind(period,leadCount,cents,started).run();
+ await coverage(started);
 }

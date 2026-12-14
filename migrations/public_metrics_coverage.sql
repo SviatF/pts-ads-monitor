@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS public_metrics_coverage (period TEXT PRIMARY KEY, attempted_at INTEGER NOT NULL, discovered INTEGER NOT NULL, successful INTEGER NOT NULL, failed INTEGER NOT NULL, snapshot_at INTEGER, error_summary TEXT NOT NULL DEFAULT '');
