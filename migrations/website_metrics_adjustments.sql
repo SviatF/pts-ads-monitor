@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS website_metrics_adjustments (id INTEGER PRIMARY KEY AUTOINCREMENT, period TEXT NOT NULL, lead_bps INTEGER NOT NULL CHECK(lead_bps BETWEEN -10000 AND 10000), spend_bps INTEGER NOT NULL CHECK(spend_bps BETWEEN -10000 AND 10000), publish_estimate INTEGER NOT NULL CHECK(publish_estimate IN (0,1)), updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS website_metrics_adjustments_period ON website_metrics_adjustments(period,id DESC);

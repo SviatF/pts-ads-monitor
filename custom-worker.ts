@@ -3,6 +3,7 @@ import { default as handler } from "./.open-next/worker.js";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { refreshPublicMetrics, readPublicMetrics } from "./lib/public-ad-metrics";
 import { dashboardGate } from "./lib/dashboard-gate";
+import { websiteMetricsPage, websiteSnapshot } from "./lib/website-metrics";
 
 type Env = {
   CRON_SECRET: string;
@@ -48,7 +49,7 @@ export class PublicMetrics extends WorkerEntrypoint {
       // Bounded by a database-backed refresh lease, including concurrent requests.
       this.ctx.waitUntil(refreshPublicMetrics(this.env).catch(() => console.warn("Public metrics refresh failed")));
     }
-    return existing;
+    return existing ? await websiteSnapshot(this.env,existing) : null;
   }
 }
 
@@ -57,6 +58,7 @@ export default {
     hydrateProcessEnv(env);
     const protectedResponse=await dashboardGate(request,env);
     if(protectedResponse)return protectedResponse;
+    if(new URL(request.url).pathname==="/website-metrics")return websiteMetricsPage(request,env);
     const response=await handler.fetch(request,env,ctx);
     if(new URL(request.url).pathname.startsWith("/_next/static/"))return response;
     const outgoing=new Response(response.body,response);
