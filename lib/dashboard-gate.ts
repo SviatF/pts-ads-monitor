@@ -1,5 +1,5 @@
 import {matchesPassword,clientKey,issueSession,clearSession,hasSession,isCron,isPublic,sameOrigin,safeNext} from "./dashboard-auth";
-const headers={"Cache-Control":"no-store, private","X-Robots-Tag":"noindex, nofollow","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"};
+const headers={"Cache-Control":"no-store, private","X-Robots-Tag":"noindex, nofollow","Referrer-Policy":"same-origin","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY"};
 const esc=(s:string)=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
 function login(next="/",message="",status=200){
  return new Response(`<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Вхід · PTS Ads Monitor</title><style>
@@ -14,14 +14,15 @@ export async function dashboardGate(request:Request,env:any):Promise<Response|nu
  if(p==="/auth/logout"){if(request.method!=="POST"||!sameOrigin(request))return denied(403);return redirect("/",clearSession())}
  if(p==="/auth/login"){
   if(request.method==="GET")return (await hasSession(request,env))?redirect(safeNext(u.searchParams.get("next")||"/")):login(u.searchParams.get("next")||"/");
-  if(request.method!=="POST"||!sameOrigin(request))return denied(403);
-  if(!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded"))return denied(400);
+  if(request.method!=="POST")return denied(405);
+  if(!sameOrigin(request))return login("/","Не вдалося підтвердити походження запиту. Оновіть сторінку та спробуйте ще раз.",403);
+  if(!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded"))return login("/","Некоректний формат запиту. Спробуйте ще раз.",400);
   const declared=Number(request.headers.get("content-length")||0);if(declared>4096)return denied(413);
   const reader=request.body?.getReader();if(!reader)return denied(400);
   const decoder=new TextDecoder();let body="",bytes=0;for(;;){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;if(bytes>4096){await reader.cancel();return denied(413)}body+=decoder.decode(part.value,{stream:true})}body+=decoder.decode();
   const form=new URLSearchParams(body),next=safeNext(form.get("next")||"/"),password=form.get("password")||"";
   if(!password||password.length>512)return login(next,"Невірний пароль.",401);
-  const db=env.PUBLIC_METRICS_DB;if(!db)return denied(503);
+  const db=env.PUBLIC_METRICS_DB;if(!db)return login(next,"Сервіс входу тимчасово недоступний.",503);
   const now=Date.now(),windowStart=Math.floor(now/900000)*900000,client=await clientKey(env,request.headers.get("CF-Connecting-IP")||"unknown");
   try{
    const attempt=await db.prepare("INSERT INTO dashboard_login_limits(client_key,window_start,attempts) VALUES(?,?,1) ON CONFLICT(client_key) DO UPDATE SET window_start=excluded.window_start,attempts=CASE WHEN dashboard_login_limits.window_start=excluded.window_start THEN dashboard_login_limits.attempts+1 ELSE 1 END RETURNING attempts").bind(client,windowStart).first();
@@ -30,7 +31,7 @@ export async function dashboardGate(request:Request,env:any):Promise<Response|nu
    if(!await matchesPassword(env,password))return login(next,"Невірний пароль.",401);
    await db.prepare("DELETE FROM dashboard_login_limits WHERE client_key=?").bind(client).run();
    return redirect(next,await issueSession(env));
-  }catch{return denied(503)}
+  }catch{return login(next,"Сервіс входу тимчасово недоступний. Спробуйте ще раз.",503)}
  }
  if(await hasSession(request,env))return null;
  if(request.method==="GET"&&!p.startsWith("/api/"))return login(p+u.search);
