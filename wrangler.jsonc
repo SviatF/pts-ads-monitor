@@ -3,7 +3,9 @@
   "name": "pts-ads-monitor",
   "main": "./custom-worker.ts",
   "compatibility_date": "2026-08-18",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "keep_vars": true,
   "vars": {
     "GOOGLE_REPORTS_FOLDER_ID": "1JyQf2_G8bNSpB90pojlk57eCtrnT8Uyq",
@@ -18,9 +20,18 @@
     "binding": "ASSETS"
   },
   "triggers": {
-    "crons": ["*/10 * * * *"]
+    "crons": [
+      "*/10 * * * *"
+    ]
   },
   "observability": {
     "enabled": true
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "PUBLIC_METRICS_DB",
+      "database_name": "pts-public-ad-metrics",
+      "database_id": "b9f9e1df-1cde-4d48-9ca7-bd8c91eb165f"
+    }
+  ]
 }
