@@ -2,6 +2,7 @@
 import { default as handler } from "./.open-next/worker.js";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { refreshPublicMetrics, readPublicMetrics } from "./lib/public-ad-metrics";
+import { dashboardGate } from "./lib/dashboard-gate";
 
 type Env = {
   CRON_SECRET: string;
@@ -54,7 +55,13 @@ export class PublicMetrics extends WorkerEntrypoint {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     hydrateProcessEnv(env);
-    return handler.fetch(request, env, ctx);
+    const protectedResponse=await dashboardGate(request,env);
+    if(protectedResponse)return protectedResponse;
+    const response=await handler.fetch(request,env,ctx);
+    if(new URL(request.url).pathname.startsWith("/_next/static/"))return response;
+    const outgoing=new Response(response.body,response);
+    outgoing.headers.set("Cache-Control","private, no-store");
+    return outgoing;
   },
 
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
