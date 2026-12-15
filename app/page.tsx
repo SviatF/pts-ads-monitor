@@ -83,6 +83,7 @@ export default async function Dashboard() {
           <a href="#accounts" className="sideNavItem"><span>◉</span>Accounts</a>
           <a href="#reporting" className="sideNavItem"><span>▥</span>Reporting</a>
           <a href="/website-metrics" className="sideNavItem"><span>↗</span>Website Metrics</a>
+          <a href="/research-classification" className="sideNavItem"><span>▦</span>Research Classification</a>
           <Link href="/diagnostics" className="sideNavItem"><span>⌁</span>Diagnostics</Link>
           <a href="#accounts" className="sideNavItem"><span>▣</span>Billing</a>
           <a href="#accounts" className="sideNavItem"><span>➤</span>Telegram</a>

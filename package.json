@@ -11,7 +11,7 @@
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
-    "test:history": "node --test tests/historical-data.test.mjs"
+    "test:history": "node --test tests/historical-data.test.mjs tests/research-classification.test.mjs"
   },
   "dependencies": {
     "next": "15.5.26",

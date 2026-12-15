@@ -2,6 +2,7 @@
 import { default as handler } from "./.open-next/worker.js";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { refreshPublicMetrics, readPublicMetrics, backfillHistoricalMetrics } from "./lib/public-ad-metrics";
+import { researchClassificationPage } from "./lib/research-classification";
 import { dashboardGate } from "./lib/dashboard-gate";
 import { websiteMetricsPage, websiteSnapshot } from "./lib/website-metrics";
 
@@ -58,6 +59,7 @@ export default {
     hydrateProcessEnv(env);
     const protectedResponse=await dashboardGate(request,env);
     if(protectedResponse)return protectedResponse;
+    if(new URL(request.url).pathname==="/research-classification")return researchClassificationPage(request,env);
     if(new URL(request.url).pathname==="/website-metrics")return websiteMetricsPage(request,env);
     const response=await handler.fetch(request,env,ctx);
     if(new URL(request.url).pathname.startsWith("/_next/static/"))return response;
