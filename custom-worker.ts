@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { default as handler } from "./.open-next/worker.js";
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { refreshPublicMetrics, readPublicMetrics } from "./lib/public-ad-metrics";
+import { refreshPublicMetrics, readPublicMetrics, backfillHistoricalMetrics } from "./lib/public-ad-metrics";
 import { dashboardGate } from "./lib/dashboard-gate";
 import { websiteMetricsPage, websiteSnapshot } from "./lib/website-metrics";
 
@@ -75,6 +75,8 @@ export default {
     const { hour, minute, weekday } = kyivClock();
     const weekend = weekday === "Sat" || weekday === "Sun";
     if (minute >= 10 && minute < 20) tasks.push(refreshPublicMetrics(env).catch(() => console.warn("Public metrics refresh failed")));
+    // One bounded closed-month backfill per day, offset from live metrics refresh.
+    if(hour===3 && minute>=50)tasks.push(backfillHistoricalMetrics(env).catch(()=>console.warn("Historical backfill failed")));
     if (!weekend) tasks.push(callInternal("/api/tasks-bot/reminders", env, ctx));
 
     // Performance Control runs every 20 minutes (HH:00 / HH:20 / HH:40).
