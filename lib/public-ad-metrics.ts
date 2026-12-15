@@ -1,4 +1,5 @@
 import { getBusinessAccounts } from "./meta";
+import {aggregateDays,cohortHash,METHODOLOGY,type AccountDays} from "./historical-data.mjs";
 
 type Statement={bind(...args:(string|number)[]):Statement;first<T>():Promise<T|null>;run():Promise<{meta:{changes?:number}}>};
 type Env={PUBLIC_METRICS_DB?:{prepare(sql:string):Statement};META_ACCESS_TOKEN?:string;META_GRAPH_VERSION?:string};
@@ -79,26 +80,31 @@ export async function refreshPublicMetrics(env:Env){
  };
  let fx:Map<string,number>;try{fx=selected.some(a=>a.currency!=="USD")?await rates(since,today):new Map<string,number>()}catch{failed=selected.length;record("FX unavailable");await coverage(null);throw Error("FX unavailable")}
  let leads=0,spend=0;
+ const history:AccountDays[]=[];
  // Limit concurrency, use account-level rows to avoid campaign or overlapping action sums.
  for(let i=0;i<selected.length;i+=6){
   const batch=await Promise.allSettled(selected.slice(i,i+6).map(async a=>{
    if(!a.currency||!a.timezone_name)throw Error("Account metadata unavailable");
    const localDate=dateIn(a.timezone_name!,date),until=localDate<today?localDate:today;
-   if(until<since)return {leads:0,spend:0};
+   if(until<since)return {leads:0,spend:0,localDate,until,days:[] as AccountDays['days']};
    const rows=await insights(env,a.id,since,until),seen=new Set<string>();
    let l=0,s=0;
+   const days:AccountDays['days']=[];
    for(const row of rows){
     if(!/^\d{4}-\d{2}-\d{2}$/.test(row.date_start)||row.date_start<since||row.date_start>until||seen.has(row.date_start))throw Error("Invalid or duplicate daily row");
     seen.add(row.date_start);
     if(row.account_currency&&row.account_currency!==a.currency)throw Error("Unexpected account currency");
-    s+=convert(validNumber(row.spend??"0"),a.currency!,row.date_start,fx);
+    const dailySpend=convert(validNumber(row.spend??"0"),a.currency!,row.date_start,fx);
+    s+=dailySpend;
     const actions=(row.actions||[]).filter(x=>x.action_type==="lead");
     if(actions.length>1)throw Error("Duplicate lead action");
-    if(actions.length)l+=validNumber(actions[0].value);
+    const dailyLeads=actions.length?validNumber(actions[0].value):0;
+    l+=dailyLeads;
+    days.push({date:row.date_start,leads:dailyLeads,spend:dailySpend});
    }
-   return {leads:l,spend:s};
+   return {leads:l,spend:s,localDate,until,days};
   }));
-  for(const x of batch){if(x.status==="fulfilled"){successful++;leads+=x.value.leads;spend+=x.value.spend}else{failed++;const message=x.reason instanceof Error?x.reason.message:"Unknown error";record(/^(Upstream HTTP \d+|Account metadata unavailable|Missing daily FX rate|Meta pagination limit|Invalid Meta response|Invalid or duplicate daily row|Unexpected account currency|Duplicate lead action|Invalid numeric value)$/.test(message)?message:"Other account error")}}
+  for(const x of batch){if(x.status==="fulfilled"){successful++;leads+=x.value.leads;spend+=x.value.spend;history.push(x.value)}else{failed++;const message=x.reason instanceof Error?x.reason.message:"Unknown error";record(/^(Upstream HTTP \d+|Account metadata unavailable|Missing daily FX rate|Meta pagination limit|Invalid Meta response|Invalid or duplicate daily row|Unexpected account currency|Duplicate lead action|Invalid numeric value)$/.test(message)?message:"Other account error")}}
  }
  if(failed){await coverage(null);throw Error("Incomplete account coverage: "+successful+"/"+selected.length)}
  const leadCount=Math.round(leads),cents=Math.round(spend*100);
@@ -106,4 +112,12 @@ export async function refreshPublicMetrics(env:Env){
  if(period!==periodNow())return; // Never publish a previous-month snapshot as current.
  await db.prepare("INSERT INTO monthly_public_metrics(period,leads,spend_usd_cents,updated_at) VALUES(?,?,?,?) ON CONFLICT(period) DO UPDATE SET leads=excluded.leads,spend_usd_cents=excluded.spend_usd_cents,updated_at=excluded.updated_at WHERE monthly_public_metrics.updated_at<=excluded.updated_at").bind(period,leadCount,cents,started).run();
  await coverage(started);
+ // Archive the same successfully retrieved rows. No new Meta or FX calls.
+ // A historical failure must not interrupt the existing live metrics service.
+ try{
+  const hash=await cohortHash(selected);
+  const days=aggregateDays(since,today,history);
+  await db.prepare("INSERT INTO research_month_snapshots(period,cohort_hash,methodology,captured_at,account_count,through_date,days_json) VALUES(?,?,?,?,?,?,?) ON CONFLICT(period,cohort_hash,methodology) DO UPDATE SET captured_at=excluded.captured_at,account_count=excluded.account_count,through_date=excluded.through_date,days_json=excluded.days_json WHERE research_month_snapshots.captured_at<excluded.captured_at").bind(period,hash,METHODOLOGY,started,selected.length,today,JSON.stringify(days)).run();
+ }catch{console.warn("Historical metrics archive failed");}
+
 }

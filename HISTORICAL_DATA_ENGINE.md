@@ -1,0 +1,8 @@
+# PTS Historical Data Engine — phase 1
+Private D1 archive of daily account-level aggregates, derived from existing successful current-month Meta refreshes. No new upstream requests, no public route, no manual estimates. Apply migrations/research_history.sql before deployment.
+- Key: period + hashed sorted account membership/currency/timezone + methodology version. Never sum overlapping cohorts or combine methodologies. Hashes are internal only.
+- Each refresh replaces a whole month-to-date snapshot atomically; stale refreshes cannot overwrite newer rows. Failed account/FX requests do not write history.
+- Missing row inside a successful account date interval is treated as no reported activity. Current/local-current calendar days remain provisional. Calendar-complete does not mean attribution-final: historical conversion changes are possible.
+- Spend stored as integer USD micros after NBU daily conversion; leads retain source numeric precision. Aggregate CPL = sum USD / sum leads, never average daily CPL. Published monthly totals may differ slightly due to rounding.
+- SQL views provide daily/weekly/monthly/yearly coverage and complete-calendar-day sums by cohort; incomplete periods are not whole-period totals. Do not publish without review and privacy thresholds. Existing monthly snapshots cannot be converted to daily history.
+- Month rollover reconciliation, older-period backfill, approved niche/GEO classification, publishable benchmark export, and independent validation are separate phases. The previous month's final day may remain provisional until reconciliation is built. No claim of full historic coverage.
